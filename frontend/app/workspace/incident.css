@@ -1,0 +1,157 @@
+.hub .incident-detail {
+  width: min(92%, 1120px);
+  margin: auto;
+  padding: 30px 0 70px;
+}
+.hub .ticket-back,
+.hub .ticket-settings button:not(.action),
+.hub .note-older {
+  color: var(--violet);
+  font-weight: 550;
+}
+.hub .ticket-back {
+  margin-bottom: 24px;
+}
+.hub .ticket-tags {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.ticket-tags strong {
+  font-variant-numeric: tabular-nums;
+}
+.incident-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 20px;
+  align-items: start;
+}
+.incident-card {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: clamp(18px, 2.5vw, 28px);
+  box-shadow: 0 3px 10px #23165504;
+  min-width: 0;
+}
+.hub .incident-card h2 {
+  margin-bottom: 8px;
+}
+.hub .ticket-description p,
+.hub .work-notes article p {
+  white-space: pre-wrap;
+  line-height: 1.65;
+  color: #3d3b50;
+}
+.ticket-settings {
+  display: grid;
+  gap: 18px;
+  grid-column: 2;
+  grid-row: 1 / 3;
+}
+.hub .ticket-settings small {
+  margin-bottom: 3px;
+}
+.hub .ticket-settings label {
+  display: grid;
+  gap: 6px;
+  font-weight: 550;
+  min-width: 0;
+}
+.ticket-settings button:not(.action) {
+  margin-top: 8px;
+  font-size: 13px;
+}
+.ticket-settings select:disabled {
+  background: #f7f8fc;
+  opacity: 1;
+}
+.hub .incident-detail button:disabled {
+  cursor: not-allowed;
+}
+.work-notes form {
+  margin: 18px 0;
+}
+.work-notes textarea {
+  resize: vertical;
+  min-height: 92px;
+}
+.note-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 8px;
+}
+.work-notes article {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 20px 0;
+  border-top: 1px solid var(--line);
+}
+.work-notes article div {
+  min-width: 0;
+  flex: 1;
+}
+.work-notes article time {
+  font-size: 12px;
+  color: var(--quiet);
+  display: inline-block;
+  margin-left: 10px;
+}
+.hub .work-notes article p {
+  margin-top: 5px;
+}
+.note-avatar {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: 50%;
+  background: #ede9ff;
+  color: #5032af;
+  font-weight: 600;
+  font-size: 12px;
+}
+.notes-empty {
+  text-align: center;
+  padding: 20px 0 4px !important;
+  border-top: 1px solid var(--line);
+}
+.incident-detail [role="alert"] {
+  color: #b82946;
+}
+@media (max-width: 800px) {
+  .incident-grid {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+  }
+  .ticket-settings {
+    gap: 12px;
+  }
+  .work-notes article time {
+    display: block;
+    margin: 1px 0;
+  }
+  .hub .incident-detail {
+    padding-top: 20px;
+  }
+}
+.hub form.ticket-settings {
+  margin-top: 0;
+  gap: 16px;
+}
+.hub .work-notes form {
+  margin: 18px 0;
+  gap: 4px;
+}
+@media (max-width: 800px) {
+  .hub form.ticket-settings {
+    gap: 12px;
+  }
+}

@@ -1,0 +1,11 @@
+# Optional Wi-Fi access. Use ./wifi.sh to supply the current LAN address.
+x-web-origins: &web-origins
+  ALLOWED_ORIGINS: "http://localhost:3000,http://127.0.0.1:3000,http://${RESOLVE_WIFI_IP:?Run ./wifi.sh}:3000"
+services:
+  backend1:
+    environment: *web-origins
+  backend2:
+    environment: *web-origins
+  nginx:
+    ports:
+      - "${RESOLVE_WIFI_IP:?Run ./wifi.sh}:3000:80"

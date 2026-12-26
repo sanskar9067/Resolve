@@ -1,0 +1,37 @@
+Local Nginx/FastAPI load-test results — 2026-12-13
+
+Workload: authenticated GET /, returning Hello World. Exercises JWT validation,
+Redis rate-limit pipeline, FastAPI, and Nginx. Does not exercise Supabase,
+password hashing, email delivery, or Next.js.
+
+Method: ApacheBench, HTTP keep-alive, 50 concurrent clients, 8 seconds per run,
+3 runs per topology, alternating topology order. Median across runs reported.
+No dedicated warm-up; short exploratory test, not a production capacity rating.
+Docker allocation: 10 CPUs, 8,217,448,448 bytes RAM. Client and all servers ran
+on the same Mac. Existing application containers remained running.
+
+Isolated test stack used existing jobhunt-backend1 image for both replicas,
+a separate Redis, and two Nginx proxies with one-server and two-server upstreams.
+Backend access logs and Nginx access logs were disabled. Default rate limit was
+raised to 100,000,000 requests/minute in test processes only; Redis counter
+operations remained active. Project source and running application were unchanged.
+
+One backend: median 2,664.45 requests/sec; median run p95 latency 34 ms.
+Two backends: median 4,245.56 requests/sec; median run p95 latency 28 ms.
+Throughput increase: 59.34%. p95 latency reduction: 17.65%.
+Total completed requests: 161,548. Failed requests: 0. Non-2xx responses: 0.
+CPU utilization reduction was not measured. These results do not establish a
+50% reduction in server load or production end-to-end application capacity.
+
+Per-run results:
+single, run 1: 2515.08 req/sec, p95 35.0 ms, completed 20135, failed 0, non-2xx 0
+dual, run 1: 3659.87 req/sec, p95 35.0 ms, completed 29280, failed 0, non-2xx 0
+dual, run 2: 4245.56 req/sec, p95 28.0 ms, completed 33967, failed 0, non-2xx 0
+single, run 2: 2711.77 req/sec, p95 34.0 ms, completed 21701, failed 0, non-2xx 0
+single, run 3: 2664.45 req/sec, p95 34.0 ms, completed 21321, failed 0, non-2xx 0
+dual, run 3: 4392.8 req/sec, p95 26.0 ms, completed 35144, failed 0, non-2xx 0
+
+Resume wording:
+Improved local load-test throughput by 59% (2,664 to 4,246 requests/sec)
+using Nginx round-robin load balancing across two Dockerized FastAPI instances
+with shared Redis, at 50 concurrent clients.

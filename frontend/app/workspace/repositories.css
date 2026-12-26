@@ -1,0 +1,105 @@
+.hub .row.repo {
+  flex-wrap: wrap;
+}
+.hub .repo .browse-name {
+  text-align: left;
+  flex: 1;
+  min-width: 125px;
+  font-weight: 600;
+  color: var(--violet);
+}
+.hub .repo .browse-action {
+  font-weight: 550;
+  color: var(--violet);
+  background: #f0ecff;
+  border-radius: 8px;
+  padding: 7px 12px;
+}
+.hub .repo a.source-link {
+  flex: none;
+  transform: rotate(-45deg);
+}
+.hub .explorer {
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  overflow: hidden;
+  background: white;
+}
+.hub .repo-tools,
+.hub .crumbs,
+.hub button.file-entry {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 20px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+}
+.hub .repo-tools span {
+  margin-left: auto;
+  color: var(--quiet);
+  font-size: 13px;
+}
+.hub .repo-tools input[type="search"] {
+  max-width: 300px;
+  padding: 7px 12px;
+}
+.hub .repo-tools button,
+.hub .repo-tools a,
+.hub .crumbs button {
+  color: var(--violet);
+  font-weight: 550;
+}
+.hub .crumbs {
+  gap: 8px;
+  background: #faf9ff;
+}
+.hub .crumbs button {
+  display: inline;
+  text-align: left;
+}
+.hub button.file-entry {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  flex-wrap: nowrap;
+}
+.hub .file-entry span {
+  flex: 1;
+}
+.hub .file-entry:hover {
+  background: #f7f5ff;
+}
+.hub .file-entry svg {
+  color: #7754d2;
+}
+.hub .source-code {
+  font:
+    13px/1.7 ui-monospace,
+    Menlo,
+    monospace;
+  max-height: 62dvh;
+  margin: 0;
+  overflow: auto;
+  padding: 14px 0;
+  tab-size: 4;
+}
+.hub .source-code span {
+  display: block;
+  min-width: 100%;
+  width: max-content;
+  padding-right: 20px;
+}
+.hub .source-code span:hover {
+  background: #f6f4ff;
+}
+.hub .source-code span::before {
+  content: attr(data-number);
+  display: inline-block;
+  width: 5ch;
+  text-align: right;
+  padding: 0 15px;
+  color: #88869a;
+  user-select: none;
+  box-sizing: content-box;
+}

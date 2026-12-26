@@ -1,0 +1,169 @@
+Your project is a good fit for this exercise: run two copies of FastAPI and put Nginx between Next.js and those copies. I haven’t changed any files.
+
+Your current request flow is:
+
+Browser → Next.js :3000 → backend :8000 → Redis / Supabase
+
+The flow to build is:
+
+Browser → Next.js :3000 → Nginx :80 ─┬→ backend1 :8000
+                                    └→ backend2 :8000
+                                           │
+                                    Shared Redis / Supabase
+
+Keep the frontend running as it does now. Its existing BACKEND_URL environment variable lets you point it at Nginx without editing application code.
+
+1. Run two backend containers
+
+For your first attempt, define two explicit Compose services named backend1 and backend2. Both should use your existing backend build and .env:
+
+backend1:
+  build: ./backend
+  env_file:
+    - ./backend/.env
+
+backend2:
+  build: ./backend
+  env_file:
+    - ./backend/.env
+
+Both containers can listen on port 8000 internally because each has its own network namespace. They don’t need host ports mappings; Nginx reaches them through the Compose network using their service names.
+Docker networking documentation: https://docs.docker.com/compose/how-tos/networking/
+
+Your existing 8000:8000 mapping cannot be assigned to both containers. Also, if you later try --scale backend=2, remove container_name: backend: Compose prevents scaling services with a fixed container name.
+Compose service reference: https://docs.docker.com/reference/compose-file/services/
+
+2. Give Nginx an upstream group
+
+Create an nginx.conf yourself, beside your Compose file:
+
+events {}
+
+http {
+    upstream fastapi_servers {
+        server backend1:8000;
+        server backend2:8000;
+    }
+
+    server {
+        listen 80;
+
+        location / {
+            proxy_pass http://fastapi_servers;
+
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+
+            # Useful while learning: shows which backend handled the request.
+            add_header X-Upstream $upstream_addr always;
+        }
+    }
+}
+
+upstream defines the backend pool. proxy_pass forwards requests to it. Nginx uses round robin by default, distributing requests among the available servers. You can later try least_conn; inside the upstream block to choose the server with the fewest active connections.
+Nginx load-balancing documentation: https://nginx.org/en/docs/http/load_balancing.html
+
+3. Add Nginx to Compose
+
+The service would look like:
+
+nginx:
+  image: nginx:stable
+  ports:
+    - "8080:80"
+  volumes:
+    - ./nginx.conf:/etc/nginx/nginx.conf:ro
+  depends_on:
+    - backend1
+    - backend2
+
+Port 8080 lets you test Nginx directly from your computer. Inside Docker, other services reach it at http://nginx:80.
+
+Then add this environment setting to your existing frontend service:
+
+environment:
+  BACKEND_URL: http://nginx:80
+
+Your Next.js auth handler already reads that variable. Consequently, /api/auth/login still reaches Next.js first, preserving its existing token-cookie handling, before Next.js forwards /login through Nginx.
+
+4. Keep Redis shared
+
+Both backend copies should use the same Redis instance—for your Compose setup, typically:
+
+REDIS_URL=redis://redis:6379/0
+
+That matters because your rate-limit counters, OTPs, and token records live in Redis. Shared Redis means switching backend containers won’t reset those records. You don’t need sticky sessions for the authentication state shown in this project.
+
+One project-specific detail: client IPs
+
+Your rate limiter identifies clients using request.client.host.
+
+Adding Nginx introduces another proxy, so check this carefully: forwarded headers only affect that value when Uvicorn trusts the proxy. Also, your current Next.js auth handler doesn’t forward the browser’s IP, so setting headers in Nginx alone won’t recover it—Nginx sees Next.js as its client.
+
+The load-balancing exercise can work without application edits, but accurate per-browser IP limits through the full chain need a separate forwarding-and-trust setup.
+
+5. Verify distribution
+
+After you create your configuration:
+
+docker compose up --build -d
+docker compose exec nginx nginx -t
+
+Then make several direct requests:
+
+for i in 1 2 3 4 5 6; do
+  curl -s -D - -o /dev/null http://localhost:8080/
+done
+
+Look for different addresses in X-Upstream. Your / endpoint currently requires authentication, so a 401 is expected without a token; its header can still show which backend received the request.
+
+Use direct calls to 8080 for this test because your Next.js handler doesn’t pass upstream response headers back to the browser. You can also watch both backend logs:
+
+docker compose logs -f backend1 backend2
+
+Start with two explicit backend services and round robin. Once you can see requests reaching both containers, try stopping one backend and observe how Nginx handles the remaining server.
+
+
+TESTING WITH POSTMAN
+
+In Postman, send requests through Nginx, using port 8080.
+
+1. Create a request:
+   - Method: GET
+   - URL: http://localhost:8080/
+
+2. Click Send, then open the response’s Headers tab.
+
+3. Find X-Upstream, assuming you added this line from the guide:
+
+   add_header X-Upstream $upstream_addr always;
+
+4. Send the request several times. You should see different backend addresses, for example:
+
+   X-Upstream: 172.20.0.3:8000
+   X-Upstream: 172.20.0.4:8000
+
+Different addresses confirm that requests reach both containers. A 401 Unauthorized is expected for / without a token; you can still inspect the header.
+
+To test login too, use:
+
+POST http://localhost:8080/login
+
+Under Body → raw → JSON, enter:
+
+{
+  "email": "your-email@example.com",
+  "password": "your-password"
+}
+
+Inspect X-Upstream after each request. Your login limiter allows 5 requests per 10 minutes, so the sixth request from the same client IP should return 429, even when requests reach different backends, provided both share Redis.
+
+For a failover test, stop one backend:
+
+docker compose stop backend1
+
+Send more requests in Postman. Requests should reach backend2; depending on failure detection and retry behavior, an initial request may fail. Restart afterward:
+
+docker compose start backend1

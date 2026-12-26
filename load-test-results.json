@@ -1,0 +1,62 @@
+[
+  {
+    "mode": "single",
+    "repeat": 1,
+    "rps": 2515.08,
+    "p95_ms": 35.0,
+    "complete": 20135.0,
+    "failed": 0.0,
+    "non_2xx": 0,
+    "exit_code": 0
+  },
+  {
+    "mode": "dual",
+    "repeat": 1,
+    "rps": 3659.87,
+    "p95_ms": 35.0,
+    "complete": 29280.0,
+    "failed": 0.0,
+    "non_2xx": 0,
+    "exit_code": 0
+  },
+  {
+    "mode": "dual",
+    "repeat": 2,
+    "rps": 4245.56,
+    "p95_ms": 28.0,
+    "complete": 33967.0,
+    "failed": 0.0,
+    "non_2xx": 0,
+    "exit_code": 0
+  },
+  {
+    "mode": "single",
+    "repeat": 2,
+    "rps": 2711.77,
+    "p95_ms": 34.0,
+    "complete": 21701.0,
+    "failed": 0.0,
+    "non_2xx": 0,
+    "exit_code": 0
+  },
+  {
+    "mode": "single",
+    "repeat": 3,
+    "rps": 2664.45,
+    "p95_ms": 34.0,
+    "complete": 21321.0,
+    "failed": 0.0,
+    "non_2xx": 0,
+    "exit_code": 0
+  },
+  {
+    "mode": "dual",
+    "repeat": 3,
+    "rps": 4392.8,
+    "p95_ms": 26.0,
+    "complete": 35144.0,
+    "failed": 0.0,
+    "non_2xx": 0,
+    "exit_code": 0
+  }
+]

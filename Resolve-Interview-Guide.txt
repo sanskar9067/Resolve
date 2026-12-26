@@ -1,0 +1,781 @@
+RESOLVE
+Incident management and team chat
+Implementation notes, interview questions and a demo walkthrough
+================================================================
+
+01   How to introduce the project
+
+"Resolve lets a company report incidents across teams. Anyone can raise a
+ticket for another team. Anyone on the receiving team can take it or assign it to a teammate.
+The team can coordinate in a private channel or message a colleague in the
+same organization. I used Next.js for the UI, FastAPI for the application
+logic, PostgreSQL for durable data and Redis to connect two API replicas.
+I tested users connected to different replicas to verify that a change on
+one connection reaches the other."
+
+A concise resume bullet
+
+Built a multi-tenant incident tracker with role-based team management,
+real-time tickets and chat using Next.js, FastAPI, PostgreSQL and Redis
+Pub/Sub. Verified cross-replica delivery and tenant isolation in Docker.
+
+Use the test results in section 11 to explain what you measured. Avoid
+claiming throughput, availability or production scale from a functional test.
+
+
+02   Start the app and give a five-minute demo
+
+Run these commands from the project folder on your Mac.
+
+  cd "$HOME/Documents/job hunt"
+  docker compose up -d --build --wait
+  docker compose ps
+
+Open http://localhost:3000 and choose Get started. The first registration
+requires working GOOGLE_APP_EMAIL and GOOGLE_APP_PASSWORD values in
+backend/.env. Use a Gmail app password. Never show this file on screen.
+For the existing database and import procedure, see section 12.
+
+Use separate browser profiles for the owner, a manager and a member.
+Ordinary tabs in one profile share a login cookie.
+
+  1. Register the owner and verify the six-digit email code. Sign in.
+  2. In People, add two managers and two Team Members. Each gets an email
+     address and a password that the owner shares privately. These four
+     accounts sign in directly without registering a new company.
+  3. In Teams, create Platform and Sales. Assign a different manager and
+     member to each. Open Chat as a member to show the automatic channel.
+  4. As the Sales member, report a P1 incident to Platform. Use a title
+     such as "Checkout requests time out" and describe customer impact.
+     Keep the Platform manager's incident list visible in another window.
+     The ticket appears without a manual refresh.
+  5. As the Platform manager, open the ticket, assign it to the Platform
+     member and select In progress. Show the Sales reporter the update.
+     As the assignee, change status to Resolved. Try the status filters.
+  6. Send a Platform channel message. The Sales member cannot read it.
+     Send the Sales member a direct message to demonstrate cross-team chat.
+  7. As the owner, add an HTTPS repository link in Repositories. Refresh
+     another user's workspace to demonstrate that records survive reloads.
+
+The /demo route still contains sample tickets in browser storage. Use
+/workspace for the multi-user demo. Sign out before switching identities.
+
+
+03   Architecture and request flow
+
+  Browser on localhost:3000
+      |
+      +--- HTTP ---> Nginx ---> Next.js pages and /api/auth/*
+      |                              |
+      |                              +--> nginx:8080 ---> FastAPI pool
+      |
+      +--- /ws ----> Nginx WebSocket upgrade ---> FastAPI 1 or FastAPI 2
+                                                       |
+                                      +----------------+---------------+
+                                      |                                |
+                                 PostgreSQL                          Redis
+                           companies, users, teams,         sessions, OTPs, limits,
+                           tickets, links, messages         live change notices
+
+Nginx is the public entrance. Ordinary pages go to Next.js. Its server
+route forwards authentication requests to the API using the internal
+Docker hostname. The browser opens one WebSocket to /ws on its own host.
+Nginx forwards the Upgrade and Connection headers and keeps that connection
+attached to the selected API process. Another user can land on the other
+process. Both processes share the same database and Redis server.
+
+The frontend sends commands such as
+
+  {"id":17,"action":"incident.create","data":{"team_id":3,
+   "priority":"P1","title":"Checkout requests time out"}}
+
+The team ID is an example. Use the receiving team's real ID. The server
+gets the author and company from the authenticated connection. A reply
+carries the request ID and data or an error. A separate change notice has
+an event field. This separates the reply to the sender from updates to
+everyone else. The request ID matches a response to a pending Promise.
+It does not provide retry deduplication.
+
+Code to open during the interview
+  docker-compose.yml                  Services, volume, health checks
+  nginx/nginx.conf                    UI and WebSocket routing
+  backend/main.py                     Handshake, commands and notifications
+  frontend/app/workspace/live.ts      Client connection and pending requests
+
+
+04   Authentication, authorization and company boundaries
+
+An owner enters their details through /login?mode=signup. FastAPI generates
+a random six-digit code and stores it in Redis for five minutes. A mail
+helper sends it over SMTP. Verification uses one Redis Lua operation to
+compare and consume the matching code. Two concurrent verification requests
+cannot both consume it. PostgreSQL creates the company and owner together
+in one transaction. Passwords are hashed with Argon2 through pwdlib. The
+expensive password work runs in a worker thread.
+
+On login, FastAPI checks the password and generates an opaque random
+session token. Redis maps that token to a user ID for one hour. Next.js
+keeps the token in an HttpOnly, SameSite=Lax cookie. Browser JavaScript
+receives a sign-in result and never needs to read the token. The server
+checks the allowed Origin and session before accepting workspace commands.
+It rechecks the Redis session on each command and before forwarding live
+notifications. Idle connections check expiry every 15 seconds. Logout
+deletes the session and clears browser cookies. Expiry requires sign-in.
+
+The users table has a unique email because login takes only email and
+password. Two companies may have the same display name. Their numeric IDs
+separate their records. Each connection loads its user, role and company
+from PostgreSQL. The server scopes queries by company and uses composite
+foreign keys as a second check. Directory responses select safe profile
+fields. Password hashes stay out of snapshots and Redis notifications.
+
+Access matrix
+
+  Operation                       Owner       Manager        Team Member
+  Add accounts or edit teams      Yes         No             No
+  View people, teams and links    Yes         Yes            Yes
+  Add or remove repository links  Yes         No             No
+  Report to any company team      Yes         Yes            Yes
+  View company tickets            Yes         Yes            Yes
+  Assign within receiving roster  Yes         Managed team   Own teams
+  Change ticket status            Yes         Managed team   If assigned
+  Team history and posting        Roster only Roster only    Roster only
+  Direct message a colleague      Yes         Yes            Yes
+
+The UI hides unauthorized actions. Server checks enforce the rules even
+if a client sends a command directly. A workspace owner has no automatic
+right to read private team conversations. In the current roster model the
+team consists of its manager and selected Team Member accounts.
+
+Code
+  backend/api/auth/signup.py          Registration, verification and login
+  backend/lib/mailer.py               SMTP transport
+  backend/helper/jwt_helper.py        Opaque session creation, legacy filename
+  backend/middleware/auth_access.py   Session and company lookup
+  frontend/app/api/auth/[action]/route.ts   Cookie handling and auth proxy
+
+
+05   Team management and automatic channels
+
+person.add accepts Manager or Team Member. The owner role comes from
+registration. The server supplies the owner's company ID and hashes the
+new password. team.save takes the name, manager ID and selected member
+IDs. It validates each account's role and company before writing.
+
+A memberships row connects a user to a team. One member can belong to
+multiple teams. Each team has one manager, who also receives a membership
+row. The owner can reopen Edit team to add or remove members or change
+the manager. Roster changes and removal of obsolete ticket assignments
+commit together. The ticket version increases when an assignment clears.
+
+Each team ID doubles as a permanent chat room ID. Creating the team makes
+the room available even before anyone has posted. This avoids synchronizing
+a second roster. Current members can read the team's earlier messages.
+Removed members lose future history and posting access. Previously seen
+messages cannot be recalled from someone else's device.
+
+Code
+  backend/api/teams/create_team.py    Owner checks, validation and roster
+  backend/database/schema.sql         Tables, constraints and indexes
+  frontend/app/workspace/forms.tsx    Account and team dialogs
+
+
+06   Incidents and concurrent updates
+
+The reporter chooses any team in the company, a priority from P1 critical
+to P4 low, a title and optional description. incident.create verifies the
+team, takes reporter_id from the session, and inserts an Open ticket.
+A reporter can send an issue to another team without joining its chat.
+
+The owner and everyone on the receiving team can assign, reassign or
+unassign the ticket. Team members can also select Assign to me and save. The assignee must belong to that team. The assigned responder
+can update status without changing the assignment. The database also
+checks the company, team and assignee together against memberships.
+
+Two users might open the same ticket at version 1. The first update
+locks the row, checks the version and commits version 2. The second
+request with version 1 is rejected. Reopening the ticket loads current
+values. A shared lock on the team coordinates these edits with roster
+changes. The UI offers Open, In progress and Resolved and permits reopening.
+
+Each incident has an internal primary key and a unique six-digit public
+number. PostgreSQL assigns numbers from 100000 through 999999 using a
+non-cycling identity column. The startup migration fills older rows and
+preserves internal IDs so existing assignments and AI tasks still work.
+Numbers can have gaps. The sequence stops at its upper limit.
+
+The dashboard searches ticket numbers with or without #, titles, team
+names and assignees within the signed-in company. Status cards show
+company-wide totals. Selecting a card filters the list. The team selector
+can narrow it further. Opening a ticket shows the reporter and description.
+
+The route /workspace/incidents/[number] opens a dedicated incident page.
+The browser matches the number only in the authenticated company snapshot.
+A number from another company looks the same as a missing number.
+The server independently checks company_id on note reads and writes.
+
+Work notes are append-only. Anyone in the company can add a note, even
+outside the receiving team. The author ID and company come from the
+authenticated session. Composite foreign keys keep the incident and
+author in the same company. Notes contain up to 4,000 characters.
+Posting a note updates the incident timestamp in the same transaction
+without changing its assignment version. Redis notifies company sockets
+after commit. Open pages fetch the latest 50 notes, newest first. Older
+notes load by ID. Notes remain separate from team chat and AI prompts.
+
+Code
+  backend/api/work_notes.py           Add notes and load note history
+  backend/api/workspace.py            create_incident and update_incident
+  frontend/app/workspace/team.tsx     Navigation, dashboard and lists
+  frontend/app/workspace/forms.tsx    Incident creation
+  frontend/app/workspace/incident-detail.tsx   Assignment, status and work notes
+
+
+07   Real-time chat and privacy
+
+chat.send supports two conversation types. A team target identifies a
+team. A dm target identifies the other user. The server looks up the
+current roster for a team or checks that the other user belongs to the
+same company. Direct messages can cross team boundaries.
+
+Each message has a sender, text, creation time and exactly one destination.
+A database check enforces that either team_id or recipient_id is present.
+For a DM, the history query selects both directions of the pair. A third
+person cannot supply someone else's sender ID to read that conversation.
+
+The server commits the message, then publishes a notification to each
+eligible user's Redis channel. It sends the conversation identifier only.
+The active conversation fetches authorized history again. Other rooms
+show an activity dot. Activity dots are local to the open workspace.
+Message history persists in PostgreSQL across reloads.
+
+History requests fetch 51 rows in descending ID order. The response
+displays 50 in chronological order and uses the extra row to decide if
+Load earlier messages is needed. A before cursor retrieves older records.
+Indexes support team history and sender/recipient lookups.
+
+Code
+  backend/api/chat.py                 Recipient checks, writes and history
+  frontend/app/workspace/chat.tsx     Channels, DMs and message composer
+
+
+08   Repository directory
+
+Owners add a repository name and an HTTPS link. The server rejects URLs
+with embedded credentials, query strings or fragments. A unique constraint
+prevents the same stored URL appearing twice within one company. Other
+companies have their own directory. Removing a link leaves the remote
+repository intact.
+
+Browse files opens public GitHub repositories on their default branch.
+Next.js forwards an authenticated GET to FastAPI. Each request verifies
+the company and saved repository ID before reading a cached result or
+contacting the fixed api.github.com host. Redis caches previews for 60
+seconds. Refresh bypasses that cache. Folder navigation and filtering
+run inside Repositories. Text up to 512 KiB is rendered as plain text,
+including HTML, without running the contents. GitHub API limits apply.
+
+The directory also accepts links to GitLab, Bitbucket and private hosts.
+Opening the link still requires whatever access the host enforces.
+Resolve does not clone source, discover repositories automatically, sync
+commits or store provider tokens. A future integration could use a
+provider installation scoped to a company and repository selection.
+
+Code
+  backend/api/repositories.py         GitHub access and Redis cache
+  frontend/app/workspace/repositories.tsx   Browser and source preview
+  backend/api/workspace.py            add_repo, remove_repo and snapshot
+  frontend/app/workspace/team.tsx     Repository list and external links
+
+
+09   Where Redis fits
+
+  Key or channel                Purpose and lifetime
+  otp:<email>                   Verification code, 300 seconds
+  session:<token>               User ID, 3,600 seconds
+  limit:signup:<email>          5 signup attempts in 3,600 seconds
+  limit:verify:<email>          5 attempts in 300 seconds
+  limit:login:<email>           10 attempts in 600 seconds
+  limit:commands:<user ID>      600 commands in 60 seconds
+  limit:writes:<user ID>        90 mutations in 60 seconds
+  company:<company ID>          Pub/Sub notice for workspace changes
+  person:<user ID>              Pub/Sub notice for chat activity
+
+The rate limiter uses a transactional Redis pipeline with INCR, EXPIRE NX
+and TTL. The first request starts a fixed window. Later requests increase
+the count without extending the expiry. The counters are shared across
+both API replicas. A write also counts toward the command limit.
+
+Why use Redis instead of an in-process list of sockets? A process can
+reach its own sockets, but another process owns some of the connections.
+Redis Pub/Sub connects both processes. Each socket subscribes to its
+company and user channels before requesting the initial snapshot.
+
+Why store messages in PostgreSQL? Pub/Sub has no replay for disconnected
+subscribers. A client reconnects with increasing delays up to 10 seconds,
+reloads its workspace and fetches the active chat. PostgreSQL holds the
+records needed for recovery. A manual refresh also rebuilds the view.
+
+What if PostgreSQL commits and publication fails? A record may exist
+without an immediate alert. Check the current data before retrying a
+write. A production design could insert an outbox event in the same
+transaction and publish it from a retrying worker. An idempotency key
+would help prevent duplicate creations during retries.
+
+Code
+  backend/lib/redis_client.py          Redis client and atomic counters
+  backend/middleware/rate_limiter.py  Limits and Retry-After
+  backend/main.py                     Publish after commit, subscribe and relay
+
+
+10   Docker and operational choices
+
+The six services are frontend, nginx, backend1, backend2, postgres and
+redis. Both backends listen on container port 8000. Only Nginx exposes
+host ports, bound to loopback. PostgreSQL and Redis are internal. The
+default database credentials are intended for local development.
+
+The API waits for database and Redis health. Startup acquires a PostgreSQL
+advisory transaction lock so the two replicas initialize the schema one
+at a time. The schema uses CREATE TABLE IF NOT EXISTS. Future alterations
+will need versioned migrations. Each API process uses an asyncpg pool of
+up to ten connections. A WebSocket borrows a connection for a command.
+
+Useful commands from the project folder
+
+  docker compose ps
+  docker compose logs --tail=60 backend1 backend2 nginx
+  curl http://localhost:8080/health
+  docker compose exec redis redis-cli PING
+  docker compose up -d --build --wait
+  docker compose down
+
+The named resolve_data volume preserves PostgreSQL records after containers
+are replaced. Avoid removing the volume when stopping the app. Redis is
+used for temporary state. If that state is lost, sign in again and request
+fresh codes. Local development uses HTTP. A public deployment needs HTTPS,
+WSS, COOKIE_SECURE=true, exact allowed origins and managed credentials.
+
+
+11   What was tested and what to improve
+
+The Docker integration test used synthetic users, two companies with the
+same name and two teams. A manager connected directly to backend1 and a
+member connected to backend2. A cross-team report triggered the manager's
+live notification. Tests rejected another company's request, assignments
+by unauthorized users, off-roster assignees, stale updates, unauthorized
+chat history and unsafe repository links. They also checked membership
+removal, message visibility, sign-out and data after reconnect.
+
+The browser walkthrough used three sessions, including a 390-pixel mobile
+viewport. It covered account and team creation, a repository, a report,
+real-time assignment, a team message and a direct message. Registration
+tests mocked the email transport or seeded a test code. No real email
+was sent. The project README includes isolated Docker test commands.
+
+Interview follow-up questions
+
+  What is the first scaling bottleneck?
+  Workspace changes cause each client to fetch a complete company snapshot.
+  This is easy to reconcile at small scale. For larger workspaces, page
+  ticket queries and send versioned changes. One Redis subscriber per
+  socket also consumes connections. A process-level subscriber could
+  distribute events to local sockets.
+
+  Are messages encrypted end to end?
+  No. Authorization limits access, and the application stores readable
+  message text. A public deployment needs transport security and an
+  explicit retention and encryption policy.
+
+  What is still outside the project?
+  Automatic patch application, provider synchronization, durable unread counts, an incident
+  audit timeline and production load benchmarks. Do not present the old
+  load-test results as a benchmark of this implementation.
+
+
+12   Existing Supabase data and migration
+
+This version starts with a dedicated local PostgreSQL database. The old
+Supabase project and its tables were left untouched. Legacy accounts
+cannot sign in locally until imported. If you plan to reuse an existing
+owner email, import it before registering another local account with that
+email. The older PDF guides and Resolve-Database-Reference.sql describe
+an earlier design. backend/database/schema.sql is the running schema.
+
+The optional backend/import_legacy.py tool reads a reviewed JSON export
+from standard input. Supply one company per file. Verify every account's
+membership independently because the former schema used company names.
+Keep the export private and outside the repository and Docker build context.
+
+  users   Array of rows with id, name, email, company_name, role and
+          password. The password field must contain an existing Argon2
+          hash. There must be exactly one Owner.
+  teams   Optional array with team_name, manager_id and team_members.
+          Each member must be an old user ID or an object containing id.
+          The IDs must reference the supplied users. Rebuild the teams
+          through the UI if the old export has no reliable member IDs.
+
+Example shape, with placeholders that must be replaced for an import
+
+  {"users":[{"id":"u1","name":"Dev","email":"dev@example.com",
+    "company_name":"Atlas","role":"Owner","password":"<Argon2 hash>"}],
+   "teams":[]}
+
+With the Docker stack running, use a reviewed export file.
+
+  docker compose exec -T backend1 python import_legacy.py < /path/to/workspace.json
+
+The importer maps old user IDs to new IDs and reuses roster validation.
+The transaction rolls back on invalid references or duplicate emails.
+It cannot recover tickets from the separate sample demo. Import was
+verified using generated records only. No real accounts were imported.
+
+
+13   Claude AI assistant for incidents and engineering discussions
+
+A short explanation for an interviewer
+
+"I built a retrieval-augmented coding assistant with LangGraph and
+LangChain. I combine the user's task, one optional incident and a
+conversation the user can already read with source excerpts from the
+linked GitHub repository. Redis provides vector search. The worker uses
+LangChain ChatAnthropic for Claude requests. The workflow can end
+after diagnosis or continue to a proposed edit for human review."
+
+How to demonstrate it
+
+  1. Open an incident and choose Investigate with AI, or open AI directly.
+     Choose a public GitHub repository already linked to the company.
+  2. Optionally select a team thread or direct conversation. No chat is
+     selected by default. Explain the observed behavior and expected
+     behavior, or describe a feature mentioned in the discussion.
+  3. Ask why the issue happens. Inspect the assessment, evidence and verification
+     steps. Open cited files to compare the claims with the code
+     at the displayed commit.
+  4. Ask the agent to fix it. Check the proposed
+     change against the source. See section 14 for the review flow.
+
+How the request travels
+
+  The browser sends POST /api/assistant?studio=1. Next.js forwards the session
+  to FastAPI. The API scopes repository and incident lookups to the
+  session's company ID. It uses the same chat history permissions as
+  the Chat tab. A user can attach only one of their own direct-message
+  threads or a team they belong to. Access is checked again at the end.
+
+  The assistant uses up to 30 recent messages, 800 characters per message
+  and 2,400 total. It includes up to 2,000 characters of incident
+  description with the title, priority, status and team ID. This context
+  is passed to the model during that request. It is not added to the
+  shared source index. The assistant has no background chat listener.
+
+  The indexer resolves the public default branch to a commit SHA and
+  reads a bounded ZIP archive in memory. It skips binary content, selected
+  generated folders and likely secret files. These filters are best effort.
+  Supported source files are divided into overlapping excerpts. Each one
+  keeps its original path and line range. The archive limit is 20 MiB.
+  Individual files above 128 KiB are skipped. The index covers up to
+  3 MB of candidate text and 600 excerpts. The UI flags truncated indexes.
+  Unsaved changes and local checkout edits and private GitHub sources are outside scope.
+
+  Repository search uses deterministic feature hashing. Split camelCase
+  identifiers and hash words into 1,024 signed vector dimensions. Redis
+  Vector Sets use VADD and VSIM, scoped to company, repository, commit
+  and feature version. Source expires after an hour and vectors after
+  65 minutes. Ranking also considers paths, keywords and saved draft contents.
+  This works well for exact identifiers but can miss semantic synonyms.
+  No local inference service or separate embedding key is required.
+
+  LangGraph runs search, read and analyze_and_plan. Search ranks source
+  using the prompt, incident, chat and explicit attachments. For short
+  follow-ups it also considers the previous request. Merely opening,
+  saving or accepting a file never selects it for the next request.
+
+  Claude sees a bounded path list and up to eight short search matches.
+  It selects up to four files and suggests symbols to find. The backend
+  checks paths against the authorized snapshot. Up to four attached
+  files are included alongside related files. Small files are read in
+  full and long files use windows near matching symbols or search hits.
+  Reads are capped at 10,000 characters per file and 32,000 overall.
+
+  Claude analyzes those sources and returns a plan, citations, verification
+  steps and an intent. The conditional edge ends after an analysis or
+  clarification. Only a code request with cited sources proceeds to
+  generation. The user must still review edits. The server ignores old
+  client mode fields. A typical uncached analysis uses two Claude calls.
+  A proposed edit usually needs a third. ChatAnthropic requests native
+  JSON schema responses validated with Pydantic. Incomplete or refused
+  results fail closed. Source numbers map back to actual line ranges.
+
+  Configure ANTHROPIC_API_KEY in backend/.env. ANTHROPIC_MODEL defaults
+  to claude-sonnet-4-6. Run docker compose up -d --build --wait after
+  edits. Compose loads the file for the APIs and Celery worker. The key
+  stays out of the browser, broker messages and image. API calls can
+  incur costs. The worker sends the question, a bounded file list, search
+  matches and up to eight source windows, selected incident and chat context, recent task turns and
+  relevant draft context to Anthropic. Avoid sending confidential data.
+  Exact line lookups and cached results can skip generation entirely.
+
+  For a proposed edit Python checks whether the original text occurs
+  exactly once in a retrieved file and appears in an excerpt. If it
+  matches, difflib builds a unified diff. Otherwise the UI identifies
+  the result as a suggested snippet. The model can also decline to
+  suggest a change. Matching text does not establish correctness.
+
+  Model output is untrusted. No model tools execute shell commands,
+  change files, commit, merge or send messages. The UI renders text.
+  A root cause is a hypothesis to verify with logs and a reproduction.
+  Source links allow inspection but cannot prove causality.
+
+Files worth showing
+
+  backend/api/ai.py                   Context, authorization and timeout
+  backend/assistant/index.py          Source loading, feature hashing and ranking
+  backend/assistant/graph.py          LangGraph branches and diff generation
+  frontend/app/api/assistant/route.ts Authenticated proxy
+  frontend/app/workspace/assistant.tsx   Attachments, plans and patch viewer
+  backend/tests/test_ai.py            Index, mode and diff checks
+
+
+14   Coding workspace and follow-up requests
+
+"I separated the shared repository index from each user's proposed
+changes. This lets two engineers investigate the same commit independently.
+They can ask follow-up questions about their own edits and export a patch
+without giving the model write access to GitHub."
+
+Demo
+
+  1. Open an unrelated file. Attach an incident or discussion.
+     Ask why it happens, inspect the plan and sources, then ask for a fix.
+     Use + File to attach specific files independently of the editor.
+  2. Compare the red and green lines. Apply to draft or reject. A snippet
+     needs manual editing. CodeMirror supports syntax highlighting,
+     search and undo. Save an edit, reopen the task and ask what a
+     specific line now contains.
+  3. Inspect Changes. Export patch combines all saved differences from
+     the pinned commit. In a clean checkout at that commit, check the
+     download with git apply --check path/to/download.patch. Review
+     it before using git apply and running the project's tests.
+
+How the workspace keeps state
+
+  Next.js routes studio requests to backend/api/studio.py. PostgreSQL
+  stores assistant_tasks with an owner, organization, repository, revision
+  and a JSON payload. The payload includes the source commit, attachment
+  references, turns and draft contents. A task keeps its incident and
+  conversation selection. Starting a new task lets you change them.
+  The server rechecks access when loading context. Removing the linked
+  repository cascades to all its tasks. Export valuable edits first.
+
+  Retrieval starts with the shared commit index. The backend overlays
+  saved draft text for the current task and supplies recent conversation
+  turns and selected source to the graph. Private edits stay outside the
+  shared vector index. Simple line questions use a direct lookup so the
+  answer can quote the current text exactly. Unsaved edits are local.
+
+  LangGraph emits progress as stages finish. The worker publishes updates
+  over Redis to the private WebSocket. A five-second poll covers missed
+  events. Section 15 covers the queue, response cache and cancellation.
+  On save, the SQL update checks the revision and increments it. If two
+  tabs edit the same revision, the stale tab gets a conflict instead of
+  overwriting newer work. Python difflib compares the draft to the base
+  for export. Resolve does not run a terminal or test generated code.
+
+  Read frontend/app/workspace/source-editor.tsx for the editor,
+  backend/api/studio.py for task actions and backend/tests/test_studio.py
+  for examples of draft behavior.
+
+
+15   Keeping the AI assistant responsive under load
+
+Interview answer
+
+"I kept the same Redis rate limiter on both FastAPI replicas and added
+a bounded Celery queue. The limiter controls how frequently one person
+can ask for help. A separate global limit protects the model when many
+people ask at once. Identical in-flight requests share one inference.
+I also cache successful answers for ten minutes and check access again
+before returning them."
+
+Walk through a request
+
+  1. FastAPI authenticates the session. Both AI routes call the existing
+     limit("assistant", user_id, 10, 60). Redis increments the shared
+     counter and sets the initial expiry in a transaction. The eleventh
+     request in the window gets HTTP 429 with Retry-After. Cache hits
+     count too. Studio actions and progress controls have separate limits.
+
+  2. Verify the repository, incident and chat permissions. Resolve the
+     commit and collect the bounded context. Hash a canonical JSON value
+     that includes company, user, room, repository, commit, question,
+     model, feature version, explicit attachments, saved drafts, incident,
+     selected messages and recent history where applicable. The hash is
+     an identifier. It does not encrypt Redis values.
+
+  3. Under a short PostgreSQL advisory lock, check for an active match
+     or a cached answer. Concurrent matches wait on the same job. An
+     exact cache hit skips inference and appears as Cached in Studio.
+     An immediate repeat of an analysis in the same task reconstructs
+     the history just before the original question. It must match the
+     saved request fingerprint and the Redis entry must still exist.
+     This prevents the previous answer from invalidating its own key.
+     A changed prompt, incident, message, attachment or draft gets fresh
+     context. Replaying a cached answer does not reset its expiry.
+     This is application-level response caching. It skips repeat
+     API calls on identical inputs. Bump the cache version when
+     changing prompts, model contents under the same tag or ranking.
+
+  4. For a miss, check the circuit breaker, active job count and broker
+     queue depth. The default cap is 12 including work in progress.
+     A full queue returns 429 with a ten-second retry hint. The partial
+     unique index on active fingerprints adds a second duplicate guard.
+
+  5. Store job metadata in PostgreSQL ai_jobs. The short-lived input
+     lives in Redis DB 0. The Celery message in Redis DB 1 carries the
+     job ID only. This keeps prompts, chats and source out of Flower.
+     Both databases share one Redis instance and its memory budget.
+
+  6. Celery prefetches one task per worker slot. Compose starts one slot.
+     A second PostgreSQL advisory lock serializes model work even if a
+     second worker starts. This bounds Claude API usage. Adding workers
+     alone will not increase model throughput. A dropped DB connection
+     releases its lock. No database transaction spans inference.
+
+  7. The worker runs LangGraph. It publishes the run ID and stage on
+     the user's Redis Pub/Sub channel. The existing WebSocket forwards
+     these across replicas. The browser filters by run ID and also checks
+     progress every five seconds. The HTTP call stays open for the result.
+     The API releases database connections between status checks.
+
+  8. Store a short-lived result without the complete repository tree.
+     Cache successful answers for 600 seconds. Recheck the caller's
+     session and context permissions, then save the Studio turn using
+     its revision guard. A job marked succeeded means inference finished.
+     A disconnected browser or a later revision conflict can still
+     prevent the turn from being saved. Reload a task before retrying.
+
+Failure scenarios to discuss
+
+  - Stop marks the shared job cancelled. Queued work is skipped when
+    consumed. Active work checks cancellation roughly every 400 ms
+    and cancels the graph. Stopping one duplicate stops the shared job.
+    The model server may take additional time to release resources.
+  - Queue wait and inference share roughly 180 seconds. API sweepers
+    expire abandoned jobs every 15 seconds. Celery has a 195-second
+    hard limit. Each Claude request has a 70-second timeout and a
+    2,048-token output cap. Provider SDK retries are disabled.
+  - Transient model connection failures get up to three total attempts,
+    with one- and two-second base delays. A 429 can extend these delays
+    using Retry-After. Key and permission errors skip retries. Three transient failures in the
+    60-second counter window open a 30-second circuit. Success clears
+    the error counter. Cached answers remain available during cooldown.
+  - Exhausted model retries and selected worker failures put the job
+    ID on ai:dead, capped at 200 with a seven-day list inactivity expiry.
+    Inspect the ID in ai_jobs and fix the cause before asking for a new
+    run. The list is diagnostic. It holds no replayable private payload.
+  - Late acknowledgments and worker-loss rejection support redelivery.
+    Docker checks worker ping and restarts an exited worker. An unhealthy
+    health check alone does not restart a running process. The local
+    broker has no dedicated durable volume. A Redis loss can require
+    resubmission. PostgreSQL retains job metadata and saved drafts.
+    These protections reduce overload risk. They cannot guarantee uptime.
+
+Demo and monitoring
+
+  Open http://127.0.0.1:5555 for Flower. Keep this administrative tool
+  on localhost. The metrics endpoint is /metrics. Use the following
+  commands from the project directory to check the last hour of jobs,
+  queue depth, retry counts, cache hits, p95 generation job time, Redis
+  memory and current container resource usage.
+
+  docker compose exec -T backend1 python -m assistant.metrics
+  docker compose stats --no-stream
+  docker compose logs --tail 50 worker
+
+  To demonstrate caching, start a fresh task twice with exactly the same
+  inputs. For the burst test see backend/tests/queue_integration.py and
+  README.md. In isolated Docker, three identical concurrent API calls
+  shared one job. With inference deliberately blocked, 12 distinct jobs
+  were admitted and the thirteenth was refused. I cancelled all 12 and
+  injected connection failures to verify backoff, dead-letter recording
+  and the circuit breaker. This tests admission and recovery. It does
+  not establish how many generations per second a GPU can sustain.
+
+Files to show
+
+  backend/middleware/rate_limiter.py    Existing shared Redis limiter
+  backend/assistant/jobs.py             Admission, cache and cancellation
+  backend/assistant/broker.py           Celery transport and acknowledgments
+  backend/assistant/worker.py           LangGraph, retries and concurrency
+  backend/assistant/metrics.py          Local operational report
+  backend/database/schema.sql           Job history and unique index
+  frontend/app/workspace/live.ts        WebSocket events
+  frontend/app/workspace/assistant.tsx  Progress, cache badge and Stop
+
+
+16   LangSmith tracing for the AI agent
+
+Interview answer
+
+"I use Flower to see whether Celery is processing jobs and LangSmith to
+see what happened inside each inference attempt. The same opaque job ID
+links the trace to the worker task and PostgreSQL. I trace stage timing,
+routing decisions and token counts without copying private source or team
+conversations into the monitoring system."
+
+What the trace shows
+
+  Resolve agent                  One worker attempt
+    search                       Number of ranked matches
+    read                         Number of source windows
+      Claude · Selection         File selection token usage
+    analyze_and_plan             Route, source count and plan length
+      Claude · Findings          Analysis token usage
+    generate                     Diff, snippet or no proposal
+      Claude · Edit              Code generation token usage
+
+  Analysis and clarification stop before generation. Exact line lookups
+  can skip all Claude calls. An answer served from Redis appears as
+  Resolve cache hit on the API replica. Concurrent duplicate requests
+  share the underlying worker job. Repeated attempts have separate
+  traces with the same job_id and a different attempt number.
+
+  Compare child run durations to see whether retrieval or a model call
+  accounts for most latency. The root measures graph execution. It does
+  not include waiting in the broker or saving a draft after inference.
+  Use ai_jobs timestamps for queue delay. A cancelled job that never
+  began inference has no worker trace.
+
+Privacy and failure handling
+
+  backend/assistant/observability.py uses the LangSmith Python SDK.
+  tracing_context disables automatic capture around graph execution.
+  Explicit RunTree objects capture only selected fields. ContextVar
+  keeps parent and child spans associated through async work. Model
+  calls record the provider, model name and available input, output and
+  total token counts. Errors record their type without exception text.
+  Prompts, file names, source, incidents, messages, plans and generated
+  code are excluded from trace data. Claude still receives the context
+  needed to answer the task as described in section 13.
+
+  The SDK batches completed traces in each process and flushes on orderly
+  shutdown. Export is best effort. A hard process kill can lose pending
+  traces. Monitoring errors do not trigger inference retries.
+
+Demo
+
+  1. In backend/.env set LANGSMITH_TRACING=true and LANGSMITH_PROJECT=resolve-ai.
+     Set LANGSMITH_API_KEY to the LangSmith workspace key. It is separate
+     from the Anthropic credential. Configure LANGSMITH_ENDPOINT if the
+     workspace uses a different region.
+  2. Run docker compose up -d --build --wait and check configuration with
+     docker compose exec -T backend1 python -m assistant.metrics
+  3. Ask for a diagnosis, then ask for a fix. Compare the two traces
+     in the selected project. Repeat the first prompt in a fresh task
+     with identical context during the cache window to see a cache hit.
+     You can also immediately repeat an analysis in the same task.
+  4. Set LANGSMITH_TRACING=false and recreate services to turn it off.
+
+  Tests in backend/tests/test_observability.py cover disabled tracing,
+  nested spans, private data exclusion, cancellation and export failure.
